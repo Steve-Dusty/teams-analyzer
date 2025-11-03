@@ -1,0 +1,137 @@
+#!/usr/bin/env python3
+"""
+Product Team - AI Chatbot
+Makes real Gemini API calls, tracks with Nivara, sends to TokenPulse dashboard
+"""
+
+import os
+import time
+from datetime import datetime, timezone
+from dotenv import load_dotenv
+import google.generativeai as genai
+import nivara as nv
+import requests
+from nanoid import generate as nanoid
+
+# Load environment variables
+load_dotenv()
+
+# Configure Gemini
+genai.configure(api_key=os.getenv('GOOGLE_API_KEY'))
+model = genai.GenerativeModel('gemini-2.5-flash')
+
+# Configure Nivara
+nv.configure(
+    api_key=os.getenv('NIVARA_API_KEY'),
+    mode='background',
+    retries=2,
+    timeout=2.0
+)
+
+# Configuration
+TEAM_NAME = "Product Team"
+PROJECT = "AI Chatbot"
+USERS = ["alice@acme.ai", "bob@acme.ai"]
+FRONTEND_URL = "http://localhost:5001/api/ingest"
+
+# Model pricing (per 1M tokens)
+PRICING = {"input": 0.075, "output": 0.30}  # gemini-1.5-flash
+
+def calculate_cost(input_tokens: int, output_tokens: int) -> float:
+    """Calculate cost based on token usage"""
+    input_cost = (input_tokens * PRICING["input"]) / 1_000_000
+    output_cost = (output_tokens * PRICING["output"]) / 1_000_000
+    return input_cost + output_cost
+
+def make_chatbot_request(user: str, prompt: str):
+    """Make a Gemini API call and track it"""
+    print(f"\n[{TEAM_NAME}] {user} asking: {prompt[:50]}...")
+
+    try:
+        # Make REAL Gemini API call
+        response = model.generate_content(prompt)
+
+        # Extract usage data
+        usage = response.usage_metadata
+        input_tokens = usage.prompt_token_count
+        output_tokens = usage.candidates_token_count
+
+        # Calculate cost
+        cost = calculate_cost(input_tokens, output_tokens)
+
+        # Prepare metric data
+        metric_data = {
+            "metric": "llm.request",
+            "input_tokens": input_tokens,
+            "output_tokens": output_tokens,
+            "user_identifier": user
+        }
+
+        # 1. Send to Nivara (their tracking)
+        nv_result = nv.emit(**metric_data)
+        print(f"  ✓ Nivara: {nv_result.get('status')}")
+
+        # 2. Send to TokenPulse dashboard (our visualization)
+        dashboard_data = {
+            "id": nanoid(),
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+            "project": PROJECT,
+            "user": user,
+            "model": "gemini-2.5-flash",
+            "metric": "llm.request",
+            "inputTokens": input_tokens,
+            "outputTokens": output_tokens,
+            "cost": cost,
+            "prompt": prompt,
+            "response": response.text
+        }
+
+        dashboard_response = requests.post(FRONTEND_URL, json=dashboard_data)
+        print(f"  ✓ Dashboard: {dashboard_response.status_code}")
+        print(f"  💰 Cost: ${cost:.6f} | Tokens: {input_tokens + output_tokens}")
+        print(f"  📝 Response: {response.text[:100]}...")
+
+        return response.text
+
+    except Exception as e:
+        print(f"  ✗ Error: {e}")
+        return None
+
+def main():
+    """Simulate Product Team using the AI Chatbot"""
+    print(f"🚀 Starting {TEAM_NAME} - {PROJECT}")
+    print(f"👥 Team members: {', '.join(USERS)}")
+    print("=" * 60)
+
+    # Simulate chatbot queries
+    queries = [
+        "What is artificial intelligence?",
+        "Explain machine learning in simple terms",
+        "How do neural networks work?",
+    ]
+
+    for i, query in enumerate(queries, 1):
+        user = USERS[i % len(USERS)]
+        print(f"\n[Request {i}/3]")
+        make_chatbot_request(user, query)
+
+        # Wait between requests
+        if i < len(queries):
+            print("\n⏱️  Waiting 2 seconds...")
+            time.sleep(2)
+
+    # Flush Nivara queue
+    print("\n" + "=" * 60)
+    print("🔄 Flushing Nivara queue...")
+    nv.flush(timeout=5.0)
+    print("✅ Product Team session complete!")
+
+    # Show stats
+    stats = nv.stats()
+    print(f"\n📊 Nivara Stats:")
+    print(f"  Sent: {stats.get('sent', 0)}")
+    print(f"  Failed: {stats.get('failed', 0)}")
+    print(f"  Queue depth: {stats.get('queue_depth', 0)}")
+
+if __name__ == "__main__":
+    main()
